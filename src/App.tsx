@@ -50,6 +50,7 @@ export interface Donor {
   assignedTo?: string;
   status?: string;
   statusNote?: string;
+  recordYear?: string;
   isOpen?: boolean;
   healthCheck?: StepDetail;
   publicHealth?: StepDetail;
@@ -129,6 +130,50 @@ export const getDonorSortKey = (d: Donor) => {
   return '9999-12';
 };
 
+// Sağ Alt Köşe Tek Tıkla Yukarı Çık Butonu
+function ScrollToTopButton() {
+  const [isVisible, setIsVisible] = useState(false);
+
+  useEffect(() => {
+    const toggleVisibility = () => {
+      setIsVisible(window.scrollY > 300);
+    };
+
+    window.addEventListener('scroll', toggleVisibility, { passive: true });
+    return () => window.removeEventListener('scroll', toggleVisibility);
+  }, []);
+
+  const scrollToTop = () => {
+    window.scrollTo({
+      top: 0,
+      behavior: 'smooth'
+    });
+  };
+
+  if (!isVisible) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={scrollToTop}
+      title="En Üste Dön"
+      aria-label="En Üste Dön"
+      className="fixed bottom-6 right-6 z-50 w-11 h-11 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-900/20 flex items-center justify-center transition-all duration-200 cursor-pointer active:scale-95"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        className="h-5 w-5"
+        fill="none"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth={2.5}
+      >
+        <path strokeLinecap="round" strokeLinejoin="round" d="M5 15l7-7 7 7" />
+      </svg>
+    </button>
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -202,7 +247,7 @@ export default function App() {
     }
   }, []);
 
-  // YENİ: Veri ezilmesini (Race Condition) önleyen atomik kısmi güncelleme fonksiyonu
+  // Veri ezilmesini (Race Condition) önleyen atomik kısmi güncelleme fonksiyonu
   const updateDonorFields = async (
     donorId: string,
     fieldsToUpdate: Record<string, any>,
@@ -328,8 +373,6 @@ export default function App() {
     }
   }, [user, displayUser]);
 
-  // OPTİMİZASYON: Gereksiz 90sn interval kaldırıldı (Netlify Cron Job zaten çalışıyor).
-  // Sadece ilk girişte 1 kez kontrol tetiklenir.
   useEffect(() => {
     if (!user) return;
     triggerPushCheck(false);
@@ -394,7 +437,6 @@ export default function App() {
 
           const data = docSnapshot.data() as any;
           const rawLogs: AuditLog[] = Array.isArray(data.auditLogs) ? data.auditLogs : [];
-          // arrayUnion sona eklediği için arayüzde en yeni logun en üstte görünmesini garanti ederiz
           const sortedLogs = [...rawLogs].sort(
             (a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0)
           );
@@ -407,6 +449,7 @@ export default function App() {
             assignedTo: data.assignedTo || '',
             status: data.status || 'Aktif',
             statusNote: data.statusNote || '',
+            recordYear: data.recordYear || (data.healthCheck?.date ? data.healthCheck.date.split('-')[0] : ''),
             healthCheck: data.healthCheck || { date: '', completed: false, completedBy: '' },
             publicHealth: data.publicHealth || { date: '', completed: false, completedBy: '' },
             transplantTube: data.transplantTube || { date: '', completed: false, completedBy: '' },
@@ -503,12 +546,14 @@ export default function App() {
     }
 
     const newId = Date.now().toString() + Math.random().toString().substring(2, 7);
+    const currentYearStr = String(new Date().getFullYear());
     const newDonorData = {
       name: newDonorName.trim(),
       hospital: newDonorHospital || '',
       assignedTo: '',
       status: 'Aktif',
       statusNote: '',
+      recordYear: currentYearStr,
       healthCheck: { date: '', completed: false, completedBy: '' },
       publicHealth: { date: '', completed: false, completedBy: '' },
       transplantTube: { date: '', completed: false, completedBy: '' },
@@ -635,8 +680,14 @@ export default function App() {
     if (key === 'completed') actionMsg = `${stepLabel} ${value ? 'tamamlandı olarak işaretlendi.' : 'işareti kaldırıldı.'}`;
     if (key === 'completedBy') actionMsg = `${stepLabel} sorumlusu '${value || 'Seçilmedi'}' atandı.`;
 
-    // Nokta notasyonu ile sadece ilgili alt alanı günceller (diğer alanları ezmez)
-    await updateDonorFields(donorId, { [`${field}.${key}`]: value }, actionMsg);
+    const fieldsPayload: Record<string, any> = { [`${field}.${key}`]: value };
+
+    // Sağlık kontrolü tarihi değiştiğinde kayıt yılını (recordYear) otomatik senkronize et
+    if (field === 'healthCheck' && key === 'date' && typeof value === 'string' && value.length >= 4) {
+      fieldsPayload.recordYear = value.split('-')[0];
+    }
+
+    await updateDonorFields(donorId, fieldsPayload, actionMsg);
 
     if (key === 'completedBy' && value) {
       await createNotification(
@@ -681,7 +732,6 @@ export default function App() {
     setTimeout(() => setSavedIdmNoteId(null), 2000);
   };
 
-  // DÜZELTME: UTC kaymasını önlemek için parseLocalDate kullanıldı
   const getDateStatus = (stepObj?: StepDetail | VaccineDose) => {
     if (!stepObj || !stepObj.date) return 'normal';
     if (stepObj.completed) return 'completed';
@@ -861,7 +911,6 @@ export default function App() {
 
   const todayStr = formatLocalDate(new Date());
 
-  // YENİ: Hem sayaçta hem de filtrede ortak kullanılan kusursuz "Bana Atananlar" kontrol fonksiyonu
   const isAssignedToCurrentUserTodayOrFuture = useCallback(
     (d: Donor): boolean => {
       if (d.status === 'İptal') return false;
@@ -871,14 +920,12 @@ export default function App() {
         return step.date >= todayStr;
       };
 
-      // 1. Alt adımlardan herhangi birinde sorumluysa VE tarihi bugün/gelecekse
       if (d.healthCheck?.completedBy === displayUser && isPendingFutureOrToday(d.healthCheck)) return true;
       if (d.publicHealth?.completedBy === displayUser && isPendingFutureOrToday(d.publicHealth)) return true;
       if (d.transplantTube?.completedBy === displayUser && isPendingFutureOrToday(d.transplantTube)) return true;
       if (d.idm?.completedBy === displayUser && isPendingFutureOrToday(d.idm)) return true;
       if (d.postTransplantCheck?.completedBy === displayUser && isPendingFutureOrToday(d.postTransplantCheck)) return true;
 
-      // 2. Ertelenmemiş 10 Doz aşı takviminden herhangi bir dozda sorumluysa VE tarihi bugün/gelecekse
       if (
         !d.vaccinePostponed &&
         d.vaccineDates &&
@@ -887,7 +934,6 @@ export default function App() {
         return true;
       }
 
-      // 3. Ana dosya sorumlusu kendisiyse: En az 1 tane bugün/gelecek tarihli bekleyen adımı varsa VEYA henüz hiçbir tarih planlanmamış yeni dosyaysa göster
       if (d.assignedTo === displayUser) {
         const hasAnyActiveFutureStep =
           isPendingFutureOrToday(d.healthCheck) ||
@@ -1252,8 +1298,9 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-5 space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-3 overflow-x-auto">
+      {/* Aşağı kaydırırken sabit kalan (sticky) sekme menüsü */}
+      <div className="sticky top-[60px] z-30 bg-slate-50/95 backdrop-blur-xs border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 py-2.5 flex items-center gap-2 overflow-x-auto">
           <button
             onClick={() => setCurrentTab('operation')}
             className={`px-4 py-2 text-xs font-bold rounded-xl transition cursor-pointer flex items-center gap-2 whitespace-nowrap ${
@@ -1298,7 +1345,9 @@ export default function App() {
             <span>📊</span> Detaylı Süreç Raporları
           </button>
         </div>
+      </div>
 
+      <main className="max-w-7xl mx-auto px-4 py-5 space-y-4">
         {currentTab === 'operation' && (
           <div className="space-y-4">
             <OperationalTasks
@@ -1478,7 +1527,6 @@ export default function App() {
                                     <span className={`text-indigo-600 font-bold transition-transform duration-200 ${isCardOpen ? 'rotate-90' : ''}`}>
                                       ▶
                                     </span>
-                                    {/* key={donor.name} sayesinde başka bir kullanıcı ismi güncellerse input anında yenilenir */}
                                     <input
                                       key={donor.name}
                                       type="text"
@@ -1816,6 +1864,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <ScrollToTopButton />
     </div>
   );
 }
