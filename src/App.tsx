@@ -790,6 +790,7 @@ export default function App() {
     return 'border-slate-200 bg-white shadow-xs';
   };
 
+  // GÜNCELLENMİŞ: Toplama tarihi değiştiğinde 10 dozu dağıtır ve Nakil Sonrası Sağlık (+20 gün) tarihini günceller
   const handleAutoGenerateVaccines = (donorId: string) => {
     if (!collectionDateInput) {
       alert('Lütfen aferez / ürün toplama tarihini seçin.');
@@ -830,14 +831,16 @@ export default function App() {
       donorId,
       {
         vaccineDates: generatedDoses,
-        'postTransplantCheck.date': postDateStr
+        'postTransplantCheck.date': postDateStr,
+        'postTransplantCheck.completed': false
       },
-      `10 Doz aşı planı ${collectionDateInput} toplama tarihine göre otomatik üretildi.`
+      `10 Doz aşı planı ${collectionDateInput} toplama tarihine göre güncellendi ve Nakil Sonrası Sağlık tarihi (${postDateStr}) olarak ayarlandı.`
     );
 
-    alert('10 Doz aşı planı ve Nakil Sonrası Sağlık tarihi (+20 gün) başarıyla oluşturuldu!');
+    alert(`10 Doz aşı planı ve Nakil Sonrası Sağlık tarihi (${postDateStr}) başarıyla güncellendi!`);
   };
 
+  // GÜNCELLENMİŞ: 10. Doz (Ürün Toplama Günü) manuel değiştirildiğinde Nakil Sonrası Sağlık (+20 gün) otomatik güncellenir
   const handleVaccineDoseChange = async (
     donorId: string,
     index: number,
@@ -855,14 +858,28 @@ export default function App() {
     const newDoses = [...donor.vaccineDates];
     newDoses[index] = { ...newDoses[index], [key]: val };
 
-    await updateDonorFields(
-      donorId,
-      { vaccineDates: newDoses },
-      `Aşı Doz #${index + 1} (${key}) güncellendi.`
-    );
-
     const dose = newDoses[index];
     const doseLabel = dose.label || `Doz #${index + 1}`;
+    const isCollectionDayDose = doseLabel.includes('10. Doz') || index === 9;
+
+    const fieldsPayload: Record<string, any> = { vaccineDates: newDoses };
+    let auditText = `Aşı Doz #${index + 1} (${key}) güncellendi.`;
+
+    if (key === 'date' && isCollectionDayDose && typeof val === 'string' && val) {
+      const colDateObj = parseLocalDate(val);
+      if (colDateObj) {
+        const postDate = new Date(colDateObj);
+        postDate.setDate(colDateObj.getDate() + 20);
+        const postDateStr = formatLocalDate(postDate);
+
+        fieldsPayload['postTransplantCheck.date'] = postDateStr;
+        fieldsPayload['postTransplantCheck.completed'] = false;
+        auditText = `Ürün toplama tarihi (${val}) güncellendi; Nakil Sonrası Sağlık tarihi (${postDateStr}) olarak yeniden hesaplandı.`;
+      }
+    }
+
+    await updateDonorFields(donorId, fieldsPayload, auditText);
+
     const isEvening = doseLabel.toLowerCase().includes('akşam');
 
     if (key === 'completedBy' && val) {
